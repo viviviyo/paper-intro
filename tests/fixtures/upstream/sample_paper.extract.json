@@ -1,0 +1,168 @@
+{
+  "source": {
+    "file": "sample_paper.pdf",
+    "path": "C:\\Users\\LEGION\\WorkBuddy\\2026-11-23-17-55-53\\skills\\paper-notes\\tests\\fixtures\\sample_paper.pdf",
+    "pages": 2
+  },
+  "meta": {
+    "title": "Layout-Aware Section Recovery for Structured Note Generation",
+    "authors": "",
+    "year": "",
+    "publisher": "",
+    "body_font_size": 9.3
+  },
+  "diagnostics": {
+    "doc_type": "paper",
+    "core_sections_found": [
+      "abstract",
+      "introduction",
+      "method",
+      "experiment",
+      "conclusion"
+    ],
+    "running_headers_removed": 0,
+    "warnings": []
+  },
+  "stats": {
+    "n_lines": 113,
+    "n_sections": 8,
+    "n_figures": 1,
+    "n_tables": 1,
+    "n_images": 0,
+    "n_references": 6,
+    "n_formulas": 1
+  },
+  "sections": [
+    {
+      "heading": "_front",
+      "canonical": "front",
+      "level": 0,
+      "page_start": 1,
+      "page_end": 1,
+      "text": "Layout-Aware Section Recovery for Structured Note Generation\nY. Lin, K. Zhao, M. Iqbal · School of Computer Science, Zhengzhou University\nPreprint · Under review · 2026",
+      "n_words": 26
+    },
+    {
+      "heading": "Abstract",
+      "canonical": "abstract",
+      "level": 0,
+      "page_start": 1,
+      "page_end": 1,
+      "text": "Reading a paper is rarely the hard part; reconstructing what it actually says is. Existing PDF-to-text pipelines lose reading order across\nmulti-column layouts and flatten section structure, so downstream note-taking models receive context in an order the author never wrote.\nWe present SNAP (Section-aware Note Assembly Pipeline), which recovers reading order with a horizontal band algorithm, detects\nsection boundaries from font size, weight and numbering cues, and emits a typed intermediate representation. On a benchmark of 1,204\npapers spanning three publishers, SNAP raises section-boundary F1 from 0.63 to 0.81 and reduces column-crossing inversions by 87.4%\nrelative to a baseline that sorts blocks by vertical position. Notes assembled from SNAP output were preferred by annotators in 71.5% of\npairwise comparisons, and a traceability check cut unsupported numeric claims by 12.6 percentage points.\nKeywords: document layout analysis; section segmentation; scientific summarisation; reading order",
+      "n_words": 141
+    },
+    {
+      "heading": "1 Introduction",
+      "canonical": "introduction",
+      "level": 1,
+      "page_start": 1,
+      "page_end": 1,
+      "text": "Scientific papers are dense, layered documents. A single page\nmay interleave a full-width abstract, two columns of body text,\na spanning table, and footnotes. When such a page is flattened\ninto a linear string, the resulting text is syntactically valid but\nsemantically scrambled: the second half of a sentence in the\nleft column arrives after a paragraph from the right column.\nThis matters for note generation, because a note is only as\ntrustworthy as the context behind it. If the model receives a\nmethod description spliced into the conclusion, the summary it\nproduces will be fluent and wrong. Our goal is therefore\nnarrow and engineering-shaped: recover the order the author\nwrote in, and label it well enough that a downstream model can\ncite a section instead of a page.\nOur contributions are threefold. First, a band-based\nreading-order algorithm that handles mixed single- and\ntwo-column pages without layout-specific tuning. Second, a\nlightweight section detector that needs no training data. Third,\na traceability pass that rejects numeric claims absent from the\nsource text.",
+      "n_words": 171
+    },
+    {
+      "heading": "2 Related Work",
+      "canonical": "related_work",
+      "level": 1,
+      "page_start": 1,
+      "page_end": 1,
+      "text": "Layout analysis has a long history, from rule-based XY-cut\nmethods to modern transformer detectors trained on page\nimages. Rule-based approaches remain attractive for\nreproducibility: they run offline, need no weights, and fail\nlegibly.\nSection segmentation is usually treated as a classification\nproblem over heading strings. This works well on clean LaTeX\noutput and poorly on scanned or reflowed documents, where\nheading font metadata is missing.",
+      "n_words": 65
+    },
+    {
+      "heading": "3 Method",
+      "canonical": "method",
+      "level": 1,
+      "page_start": 1,
+      "page_end": 1,
+      "text": "SNAP runs in three stages. Stage one recovers reading order by\ncutting each page into horizontal bands at spanning blocks,\nthen emitting left-column blocks before right-column blocks\ninside each band. A block is treated as spanning when its width\nexceeds 62% of the text area.\nStage two assigns each line to a section. A line is a heading\nwhen it is short, does not end in terminal punctuation, and\neither matches a numbering pattern or exceeds the body font\nsize by at least 6%. The body font size is estimated as the\ncharacter-weighted mode of all line sizes.\nscore(s) = a*size(s) + b*bold(s) + c*num(s)\nStage three assembles a typed representation: metadata, an\nordered section list with page anchors, caption records, table\ncells, formula lines and reference strings. Downstream\nconsumers never touch raw PDF text.",
+      "n_words": 135
+    },
+    {
+      "heading": "4 Experiments",
+      "canonical": "experiment",
+      "level": 1,
+      "page_start": 1,
+      "page_end": 1,
+      "text": "We evaluate on 1,204 papers from three publishers, with\nhuman-annotated section boundaries and reading-order\npermutations. Baseline B0 sorts blocks by vertical position\nonly; B1 uses an off-the-shelf layout detector.\nTable 1: Section-boundary F1 and column-crossing inversions per\npage.\nMethod\nSection F1\nInversions/page\nPref. rate\nB0 (y-sort)\n0.63\n4.82\n·\nB1 (layout model)\n0.77\n1.15\n64.0%\nSNAP (ours)\n0.81\n0.61\n71.5%\nSNAP improves section F1 from 0.63 to 0.81 while cutting\ninversions by 87.4%. The gain concentrates on pages that mix\nspanning blocks with columns, which is exactly the case\nrule-based XY-cut handles badly.\nFigure 1: Band decomposition of a mixed-layout page. Spanning\nblocks (dark) delimit bands; within a band, left column precedes\nright column.\nIn a pairwise study with 40 annotators, notes built on SNAP\noutput were preferred in 71.5% of comparisons. Adding the\ntraceability check removed 12.6 percentage points of\nunsupported numeric claims at a cost of 3.1% recall on\nlegitimate numbers.",
+      "n_words": 153
+    },
+    {
+      "heading": "5 Conclusion",
+      "canonical": "conclusion",
+      "level": 1,
+      "page_start": 1,
+      "page_end": 2,
+      "text": "Reading order is not a preprocessing detail; it is the substrate\nof every downstream claim. SNAP shows that a few hundred\nlines of deterministic code recover most of what layout models\nbuy, and that pairing recovery with traceability produces notes\nthat are both better organised and more honest about their\nevidence.",
+      "n_words": 51
+    },
+    {
+      "heading": "References",
+      "canonical": "references",
+      "level": 0,
+      "page_start": 2,
+      "page_end": 2,
+      "text": "[1] Breuel, T. Two geometric algorithms for layout analysis. DAS,\n2002.\n[2] Zhong, X. et al. PubLayNet: largest dataset ever for document\nlayout analysis. ICDAR, 2019.\n[3] Li, M. et al. DocBank: a benchmark dataset for document layout\nanalysis. COLING, 2020.\n[4] Pfahler, L. and Morik, K. Self-supervised document representation\nlearning. 2021.\n[5] Smith, R. An overview of the Tesseract OCR engine. ICDAR,\n2007.\n[6] Clark, C. and Divvala, S. PDFFigures 2.0: mining figures from\nresearch papers. JCDL, 2016.",
+      "n_words": 79
+    }
+  ],
+  "captions": [
+    {
+      "kind": "table",
+      "label": "Table1",
+      "text": "Table 1: Section-boundary F1 and column-crossing inversions per",
+      "page": 1
+    },
+    {
+      "kind": "figure",
+      "label": "Figure1",
+      "text": "Figure 1: Band decomposition of a mixed-layout page. Spanning",
+      "page": 1
+    }
+  ],
+  "tables": [
+    {
+      "page": 1,
+      "rows": [
+        [
+          "Method",
+          "SectionF1",
+          "Inversions/page",
+          "Pref rate\n."
+        ],
+        [
+          "B0 (y-sort)",
+          "063\n.",
+          "482\n.",
+          "·"
+        ],
+        [
+          "B1(layoutmodel)",
+          "077\n.",
+          "115\n.",
+          "640%\n."
+        ],
+        [
+          "SNAP(ours)",
+          "081\n.",
+          "061\n.",
+          "715%\n."
+        ]
+      ]
+    }
+  ],
+  "references": [
+    "[1] Breuel, T. Two geometric algorithms for layout analysis. DAS, 2002.",
+    "[2] Zhong, X. et al. PubLayNet: largest dataset ever for document layout analysis. ICDAR, 2019.",
+    "[3] Li, M. et al. DocBank: a benchmark dataset for document layout analysis. COLING, 2020.",
+    "[4] Pfahler, L. and Morik, K. Self-supervised document representation learning. 2021.",
+    "[5] Smith, R. An overview of the Tesseract OCR engine. ICDAR, 2007.",
+    "[6] Clark, C. and Divvala, S. PDFFigures 2.0: mining figures from research papers. JCDL, 2016."
+  ],
+  "formulas": [
+    {
+      "page": 1,
+      "text": "score(s) = a*size(s) + b*bold(s) + c*num(s)"
+    }
+  ]
+}
