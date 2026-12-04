@@ -72,27 +72,42 @@ paper-notes 产出 note.md（固定 12 小节 + 每行 [§章节, p.N] 锚点）
 
 ## 用法
 
+本包自带全部依赖脚本，不需要外部 Skill：
+
 ```bash
-# 1. 上游：PDF → 笔记（在 paper-notes 里）
-cd skills/paper-notes
-python scripts/pipeline.py paper.pdf -o out/
-# …按 SKILL.md 填 note.md，并 lint 到 ≥85 分…
-
-# 2. 生成写作素材（本技能）
-cd ../lit-chain
-python scripts/chain.py brief ../paper-notes/out/sample_paper.note.md -o ../paper-notes/out/
-python scripts/chain.py brief ../paper-notes/out/x.note.md -o out/ --author-year   # 作者-年份制
-
-# 3. 按素材写引言 → 存为 x.intro_draft.md
-
-# 4. 质检
-python scripts/check_intro.py ../paper-notes/out/x.intro_draft.md \
-       --note ../paper-notes/out/x.note.md \
-       --refs ../paper-notes/out/x.extract.json
+python scripts/run_case.py                          # 零参数：自动探测输入 → /app/output/result.json
+python scripts/run_case.py --input <案例目录> --out <可写目录>
 ```
 
-`--refs` 也可以直接给条数（`--refs 58`）或 Zotero 导出的 `.bib`（`--refs refs.bib`）。
+分步跑（调试或改稿时用）：
+
+```bash
+# 1. 生成写作素材 brief（白名单）
+python scripts/chain.py brief <案例>/x.note.md -o out/
+python scripts/chain.py brief <案例>/x.note.md -o out/ --bib refs.bib    # 用 Zotero 导出的元数据
+
+# 2. 生成引言草稿（也可由模型按 brief 重写，再进第 3 步）
+python scripts/run_case.py --input <案例> --out out/
+
+# 3. 质检：结构 / 引用范围 / 引用顺序 / 数字溯源 / 强断言 / 语言
+python scripts/check_intro.py out/intro.md --note <案例>/x.note.md --refs 58
+```
+
+`--refs` 可以给条数（`--refs 58`）、`extract.json`，或 Zotero 导出的 `.bib`。
 写**自己**论文的引言时，用 `--allow-extra 自己结果.txt` 把自有数字加进白名单，其余不许出现。
+
+## 相关工作是怎么分组的
+
+引言最容易失分的地方不是句子不通，是相关工作写成逐篇摘要。这里的分组只用**可复核的依据**：
+
+1. 从笔记「引用信息」节解析参考文献编号与题名；
+2. 按题名里的客观词归成几条路线——几何/规则法（`geometric`、`rule-based`、`XY-cut`）、
+   学习式检测与基准数据（`dataset`、`benchmark`、`detector`）、表示学习（`representation`、
+   `self-supervised`）、光学字符识别（`OCR`、`Tesseract`），归不进的进「同一任务上的其余工作」；
+3. 每条路线给出的「要什么 / 交什么 / 卡在哪」，句子取自笔记对应章节（动机、实验设置、局限性），
+   **取不到依据就不写**，只留一句「笔记没记它的做法与结论，此处留白而不代它发言」。
+
+所以分组可以被读者复查：路线名来自题名，评价来自笔记，两者的出处都在 `evidence` 里。
 
 ## 接 Zotero（.bib）
 
@@ -151,17 +166,20 @@ python scripts/check_intro.py x.intro_draft.md --note x.note.md --refs refs.bib
 ## 自测
 
 ```bash
-python -m unittest discover -s tests -v     # 20 项断言
+python -m unittest discover -s tests -v     # 28 项断言
 ```
 
-测试依赖上游产物 `skills/paper-notes/out_demo/`（note.md / extract.json / intro_draft.md），
-缺了会 skip 而不是误报失败。
+测试用 `tests/fixtures/upstream/` 里的 note.md / extract.json / intro_draft.md，随包提供，
+离线可跑（不需要 pymupdf）。
 
 ## 边界
 
 - I1 的结构判定是**词面信号 + 位置**的启发式：真正写得好的引言可能把 gap 融进背景段而不出现 however/yet 这类词，此时会误报。判 F 但允许人工确认后放行。
 - I4 只比对数字字面；「约 90%」这类模糊表述不会被拦（也不该被拦，但也就无法溯源）。
-- 本技能**不生成**引言正文——正文由模型写。它只负责把素材收窄、把结果卡住。
+- 引言草稿由 `run_case.py` 确定性生成：句子全部取自笔记，因此**行文偏平**，缺作者自己的判断口吻。
+  模型可以在 brief 的白名单内重写润色，改完必须再过一次 `check_intro.py`——闸门不认文采，只认「数字有出处、引用有范围」。
+- 相关工作的分组依据是题名里的客观词，**不解析论文内容**：题名里看不出路线的文献会落进「其余工作」，
+  宁可少分一条，也不按年份或标题猜路线。
 - BibTeX 只读元数据（题名/作者/年份/出处/DOI），**不解析 `@preamble` 之外的排版语义**，
   也不生成 `.bbl`；编号与 `.bst` 的实际输出不保证一致。
 - `check_intro` 只能校验「引用编号在范围内且按首次出现递增」，**不能校验 [3] 是否真的对应

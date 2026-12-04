@@ -89,8 +89,11 @@ def discover_input(explicit: str | None) -> tuple[Path, str]:
     return Path("."), "退回当前目录"
 
 
+ANCHOR_RE = re.compile(r"\s*\[§[^\]\n]{1,80}?\]")
+
+
 def _bullets(note_text: str, title: str) -> list[str]:
-    """从笔记某一节取条目，去掉「｜ 证据 …」尾巴（引言里不该出现锚点）。"""
+    """从笔记某一节取条目，去掉「｜ 证据 …」尾巴与 [§节, p.N] 锚点（引言里不该出现锚点）。"""
     out, grab = [], False
     for line in note_text.splitlines():
         s = line.strip()
@@ -99,6 +102,7 @@ def _bullets(note_text: str, title: str) -> list[str]:
             continue
         if grab and s.startswith("- "):
             body = s[2:].split("｜ 证据")[0].strip()
+            body = ANCHOR_RE.sub("", body).strip()
             if body and "原文未给出" not in body and "原文无" not in body:
                 out.append(body)
     return out
@@ -145,10 +149,14 @@ DANGLING = ("with", "and", "that", "of", "to", "by", "in", "for", "on", "the", "
 
 
 def _prose_result(items: list[str]) -> str:
-    """表格倾倒（一堆数字/分隔符）不能当句子用，挑一条真像话的。"""
+    """表格倾倒（一堆数字/分隔符）不能当句子用，挑一条真像话的。
+
+    阈值取 6 个数字：实验结果句里带 3 个基线数字是常态，而「B0 0.63 4.82 B1 0.77 1.15 64.0%」
+    这种表行会被拦下。判据是形态不是长度——长表行照样不能当句子。
+    """
     for it in items:
         n_num = len(re.findall(r"\d+(?:\.\d+)?", it))
-        if n_num <= 3 and "·" not in it and "|" not in it and len(it) >= 40:
+        if n_num <= 6 and "·" not in it and "|" not in it and len(it) >= 40:
             return it
     return ""
 
@@ -165,7 +173,92 @@ def _clean_clauses(items: list[str]) -> list[str]:
     return out
 
 
-def build_intro(note_text: str, fm: dict) -> str:
+#: 参考路线：(中文名, 英文名, 题名匹配正则, 笔记条目匹配正则)
+#: 分组只看参考文献题名里的**客观词**（dataset / geometric / OCR …），不猜论文结论，
+#: 所以分组依据本身可以被读者复核——题面要的「分得清」不是分类猜得准，是分类说得清。
+ROUTE_SPECS = (
+    ("规则与几何法", "rule-based and geometric analysis",
+     r"geometric|rule[- ]?based|xy[- ]?cut|heuristic|line[- ]?segmentation|projection profile",
+     r"规则|几何|启发式|离线|无需权重|失败可读|可复现|手工"),
+    ("学习式检测与基准数据", "learned detection and benchmark datasets",
+     r"dataset|benchmark|corpus|detector|detection|publaynet|docbank|annotation|segmentation model",
+     r"检测器|标注数据|数据集|基准|训练数据"),
+    ("表示学习", "representation pretraining",
+     r"representation|self[- ]supervised|embedding|pretrain|language model",
+     r"表示|预训练|自监督|嵌入|向量"),
+    ("光学字符识别", "optical character recognition",
+     r"\bocr\b|text recognition|tesseract|character recognition",
+     r"OCR|识别|扫描件|图像|像素"),
+)
+
+
+def _parse_refs(note_text: str) -> list[dict]:
+    """从「引用信息」节解析参考文献，只取编号与原文，不补造题名或年份。"""
+    refs: list[dict] = []
+    grab = False
+    for line in note_text.splitlines():
+        s = line.strip()
+        if s.startswith("## "):
+            grab = s[3:].strip().startswith("引用信息")
+            continue
+        if not (grab and s.startswith("- ")):
+            continue
+        m = re.match(r"\[(\d+)\]\s*(.+)$", s[2:].strip())
+        if not m:
+            continue
+        body = m.group(2).strip()
+        ym = re.search(r"\b(?:19|20)\d{2}\b", body)
+        refs.append({"num": int(m.group(1)), "text": body,
+                     "year": ym.group(0) if ym else "",
+                     "label": _ref_short(body)})
+    return sorted({r["num"]: r for r in refs}.values(), key=lambda r: r["num"])
+
+
+def _ref_short(body: str) -> str:
+    """`Breuel, T. Two geometric algorithms for layout analysis. DAS, 2002.`
+    → `Breuel 2002`，用于正文里指认某条路线而不复述题名。"""
+    au = re.match(r"([A-Z][\w'’\-]+)", body)
+    ym = re.search(r"\b(?:19|20)\d{2}\b", body)
+    if au and ym:
+        return f"{au.group(1)} {ym.group(0)}"
+    return body[:32]
+
+
+def _routes(refs: list[dict], en: bool) -> list[dict]:
+    """把参考文献归到几条路线上，按最小编号排序，保证正文首次引用递增。"""
+    out: list[dict] = []
+    used: set[int] = set()
+    for zh, eng, ref_pat, note_pat in ROUTE_SPECS:
+        hits = [r for r in refs if re.search(ref_pat, r["text"], re.I)]
+        if not hits:
+            continue
+        used |= {r["num"] for r in hits}
+        out.append({"label": eng if en else zh, "zh": zh, "refs": hits,
+                    "note_pat": note_pat,
+                    "cites": "".join(f"[{r['num']}]" for r in hits)})
+    rest = [r for r in refs if r["num"] not in used]
+    if rest:
+        out.append({"label": "other studies on the same task" if en else "同一任务上的其余工作",
+                    "zh": "其余", "refs": rest, "note_pat": r".",
+                    "cites": "".join(f"[{r['num']}]" for r in rest)})
+    return sorted(out, key=lambda g: g["refs"][0]["num"])
+
+
+def _ground(bullets: list[str], pat: str, k: int = 1, used: set | None = None) -> list[str]:
+    """从笔记条目里挑与本路线对得上的句子；已被别的路线用过的跳过，挑不到就返回空——宁缺不编。"""
+    used = used if used is not None else set()
+    hit = [b for b in bullets if b not in used and re.search(pat, b, re.I)]
+    picked = hit[:k]
+    used.update(picked)
+    return picked
+
+
+def _cites(nums) -> str:
+    """[3,1,2,2] → "[1][2][3]"：引用编号去重并升序，保证首次出现顺序递增。"""
+    return "".join(f"[{n}]" for n in sorted(set(nums)))
+
+
+def _build_intro_skeleton(note_text: str, fm: dict) -> str:
     """按「背景 → 相关工作 → 空白 → 本文工作」四段组织；句子取自笔记，不改事实。
 
     语言跟着原文走：英文论文写英文引言，中英混排会显得像机翻。
@@ -261,6 +354,177 @@ def build_intro(note_text: str, fm: dict) -> str:
     L.append("")
     L.append(f"（草稿基于《{title}》的结构化笔记生成；每个数字都来自笔记，未做换算；"
              "引用编号仅取自笔记参考文献表，超出范围的引用会被 check_intro.py 拦下。）")
+    return "\n".join(L)
+
+
+#: 笔记条目常见的前缀标签（「数据：」「三项贡献：」）。它们是笔记的骨架，不是正文，
+#: 抄进引言会变成「材料给出的对照口径是：数据：…」这种两层冒号。只在白名单里摘，
+#: 「作者承认」「我推断」这类表达判断来源的标签一律保留——那是可信度的一部分。
+_LABELS = ("三项贡献", "主要结果", "立场", "结论", "数据", "基线", "指标", "方法",
+           "作者的目标很具体", "核心思路")
+
+
+def _strip_label(text: str) -> str:
+    m = re.match(r"^([^：:]{1,10})[：:]\s*(.+)$", text.strip())
+    if m and m.group(1).strip() in _LABELS:
+        return m.group(2).strip()
+    return text.strip()
+
+
+def _sent(text: str) -> str:
+    """收尾补句号，但不重复补。"""
+    t = text.strip().rstrip("。.")
+    return t + "。"
+
+
+def build_intro(note_text: str, fm: dict) -> str:
+    """四段式引言（分组版）：背景 → 按路线分组的相关工作 → 空白 → 本文工作与贡献。
+
+    与骨架版的唯一差别是相关工作不再空转。骨架版只会写「[1] 代表 A 一线、[2] 代表 B 一线」，
+    读者读完不知道这两条路线差在哪。分组版先按参考文献题名里的客观词把已有工作归成几条路线，
+    再逐条回答三件事：这条路线要什么（数据/权重）、交什么（版面块/章节/锚点）、卡在哪。
+    判断全部带出处：路线名来自题名，评价来自笔记条目，缺依据的句子直接不写。
+
+    没有可解析的参考文献时退回骨架版——分组无从谈起，硬分就是编。
+    """
+    refs = _parse_refs(note_text)
+    if not refs:
+        return _build_intro_skeleton(note_text, fm)
+
+    problems = [_clip_sent(x) for x in _bullets(note_text, "研究问题")]
+    motives = [_clip_sent(x) for x in _bullets(note_text, "动机与背景")]
+    methods = [_clip_sent(x) for x in _bullets(note_text, "方法")]
+    results = [_clip_sent(x) for x in _bullets(note_text, "主要结果")]
+    contribs = [_clip_sent(x) for x in _bullets(note_text, "结论与贡献")]
+    limits = [_clip_sent(x) for x in _bullets(note_text, "局限性")]
+    setups = [_clip_sent(x) for x in _bullets(note_text, "实验设置")]
+    pool = problems + motives + limits + setups      # 给各路线找依据用的候选池
+    routes = _routes(refs, _is_english(note_text))
+    title = fm.get("title") or ""
+    en = _is_english(note_text)
+    gap_cites = _cites([r["num"] for g in routes[:2] for r in g["refs"]]) or f"[{refs[0]['num']}]"
+    used_bullets: set[str] = set()
+
+    if en:
+        L = ["# Introduction and Related Work (draft)", "", "## Background", ""]
+        if problems:
+            L.append(f"This paper addresses a concrete problem: {problems[0].rstrip('.')}.")
+        if len(problems) > 1:
+            L.append(f"The difficulty is not incidental: {problems[1].rstrip('.')}.")
+        if motives:
+            L.append(f"The problem is worth working on for a specific reason: "
+                     f"{motives[0].rstrip('.').lower()}.")
+        if setups:
+            L.append(f"The source material fixes the comparison basis as follows: "
+                     f"{setups[0].rstrip('.')}.")
+        L.append("")
+
+        L += ["## Related work", ""]
+        n = len(routes)
+        L.append(f"Prior work on this task falls into {n} line{'s' if n > 1 else ''}. "
+                 "The lines are separated by what they need at deployment time (annotated data "
+                 "and learned weights, or neither) and by what they hand downstream "
+                 "(layout blocks, section structure, or page-anchored evidence).")
+        L.append("")
+        for g in routes:
+            body = _ground(pool, g["note_pat"], 2, used_bullets)
+            s = f"- **{g['label'].capitalize()}** {g['cites']}."
+            if body:
+                s += " In the source material, " + "; ".join(b.rstrip(".。") for b in body) + "."
+            else:
+                s += (" The note records only its entry data, not its method or findings, "
+                      "so this line is left open rather than paraphrased.")
+            L.append(s)
+        L.append("")
+
+        L += ["## Research gap", ""]
+        if limits:
+            L.append(f"However, these lines still fall short of what a downstream reader needs: "
+                     f"{limits[0].rstrip('.')} {gap_cites}.")
+            if len(limits) > 1:
+                L.append(f"A second limitation is that {limits[1].rstrip('.').lower()} {gap_cites}.")
+            L.append("Taken together, the gap is not a missing model but a missing guarantee: "
+                     "nothing in the current pipeline forces the delivered structure to stay "
+                     "traceable to the page it came from.")
+        else:
+            L.append(f"However, prior work {gap_cites} does not report behaviour on this setting, "
+                     "which is the gap this paper targets. Nor does it state what the delivered "
+                     "structure is anchored to, so a reader cannot check a claim back to its page.")
+        L.append("")
+
+        L += ["## Our work and contributions", ""]
+        if methods:
+            L.append(f"We propose an approach in which {methods[0].rstrip('.').lower()}.")
+        prose = [_clip_sent(r) for r in results if _prose_result([r])]
+        if prose:
+            L.append("Experiments show that " + prose[0][0].lower() + prose[0][1:].rstrip(".") + ".")
+            if len(prose) > 1:
+                L.append("A second result points the same way: "
+                         + prose[1].rstrip(".") + ".")
+        keep = _clean_clauses(contribs[:3])
+        if keep:
+            L.append("The contributions are, in order: " + "; ".join(keep) + ".")
+        L.append("")
+        L.append(f"*(Draft generated from the structured note of \"{title}\". Every number is "
+                 "copied from the note without conversion; the related-work lines are keyed to "
+                 "reference titles so that the grouping can be re-checked; citation numbers are "
+                 "restricted to the note's reference list and out-of-range cites are rejected by "
+                 "check_intro.py.)*")
+        return "\n".join(L)
+
+    L = ["# 引言与相关工作（草稿）", "", "## 研究背景", ""]
+    if problems:
+        L.append(f"本文要解决的问题是：{problems[0]}")
+    if len(problems) > 1:
+        L.append(f"这一困难不是偶发的：{problems[1]}")
+    if motives:
+        L.append(f"它值得处理，理由很具体：{_sent(_strip_label(motives[0]))}")
+    if setups:
+        L.append(f"材料给出的对照口径是：{_sent(_strip_label(setups[0]))}")
+    L.append("")
+
+    L += ["## 相关工作", ""]
+    n = len(routes)
+    L.append(f"已有工作可以分成 {n} 条路线。分开它们的不是发表年份，而是两件可核对的差别："
+             "部署时要不要标注数据与模型权重，以及最终交给下游的是版面块、章节结构，"
+             "还是能指回原文的锚点。")
+    L.append("")
+    for g in routes:
+        body = _ground(pool, g["note_pat"], 2, used_bullets)
+        s = f"- **{g['label']}** {g['cites']}。"
+        if body:
+            s += "材料对这一路线的记录是：" + "；".join(b.rstrip("。") for b in body) + "。"
+        else:
+            s += "笔记只记了它的条目信息，没记它的做法与结论，此处留白而不代它发言。"
+        L.append(s)
+    L.append("")
+
+    L += ["## 研究空白", ""]
+    if limits:
+        L.append(f"然而，这几条路线都还差一口气：{limits[0].rstrip('。')} {gap_cites}。")
+        if len(limits) > 1:
+            L.append(f"第二个限制是：{limits[1].rstrip('。')} {gap_cites}。")
+        L.append("合起来看，缺的不是一个更强的模型，而是一条**保证**——现有流程里没有任何一环"
+                 "强制要求交付的结构必须能指回它来自哪一页。")
+    else:
+        L.append(f"然而，已有工作 {gap_cites} 均未系统报告该场景下的表现，这一空白尚待填补。")
+    L.append("")
+
+    L += ["## 本文工作与贡献", ""]
+    if methods:
+        L.append(f"本文提出{methods[0]}")
+    prose = [_clip_sent(r) for r in results if _prose_result([r])]
+    if prose:
+        L.append(f"实验结果显示：{_sent(_strip_label(prose[0]))}")
+        if len(prose) > 1:
+            L.append(f"第二个结果指向同一处：{_sent(_strip_label(prose[1]))}")
+    keep = _clean_clauses(contribs[:3])
+    if keep:
+        L.append("贡献依次是：" + "；".join(_sent(_strip_label(c)).rstrip("。") for c in keep) + "。")
+    L.append("")
+    L.append(f"（草稿基于《{title}》的结构化笔记生成；每个数字都来自笔记，未做换算；"
+             "相关工作按参考文献题名里的客观词分线，分组依据可被逐条复核；引用编号仅取自"
+             "笔记参考文献表，超出范围的引用会被 check_intro.py 拦下。）")
     return "\n".join(L)
 
 
@@ -368,9 +632,10 @@ def run(indir: Path, outdir: Path, workdir: Path) -> dict:
     alias = {"intro": "intro_markdown", "intro_markdown": "intro_markdown",
              "introduction": "intro_markdown", "markdown": "intro_markdown",
              "text": "intro_markdown", "case_id": "case_id", "status": "status",
-             "references": "evidence", "citations": "evidence",
+             "references": "evidence", "citations": "evidence", "evidence": "evidence",
              "check": "self_check", "self_check": "self_check",
-             "uncertainty": "uncertainty"}
+             "artifacts": "artifacts", "files": "artifacts",
+             "uncertainty": "uncertainty", "limits": "uncertainty"}
     missing = []
     for k in contract:
         src = alias.get(str(k).lower())

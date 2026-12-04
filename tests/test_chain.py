@@ -7,6 +7,7 @@ test_chain.py — 链路回归测试
 """
 from __future__ import annotations
 
+import re
 import shutil
 import sys
 import tempfile
@@ -238,6 +239,57 @@ class T9RunCase(unittest.TestCase):
         import run_case
         keep = run_case._clean_clauses(["pairing recovery with", "Reading order matters."])
         self.assertEqual(keep, ["Reading order matters"])  # 函数会去掉句末标点
+
+    # ---- 分组版引言：分组要有依据、依据缺失要留白、锚点不许漏进正文 ----
+
+    def _zh_note(self, extra_ref: str = "") -> str:
+        return (
+            "# t\n\n## 研究问题\n\n- 多栏 PDF 拍平后阅读顺序被打乱。 [§1, p.1]\n\n"
+            "## 动机与背景\n\n- 规则法虽老，但离线可跑、无需权重。 [§2, p.1]\n\n"
+            "## 方法（核心思路）\n\n- 用跨栏块把页面切成水平带。 [§3, p.1]\n\n"
+            "## 主要结果\n\n- 跨栏错序每页 4.82 降到 0.61，相对下降 87.4%。 [§4, p.1]\n\n"
+            "## 结论与贡献\n\n- 三项贡献：带式顺序恢复、免训练分节、溯源校验。 [§5, p.1]\n\n"
+            "## 局限性\n\n- 作者承认：收益集中在跨栏与分栏混排页面。 [§4, p.1]\n\n"
+            "## 引用信息\n\n- [1] Breuel, T. Two geometric algorithms. DAS, 2002.\n"
+            "- [2] Zhong, X. PubLayNet: a dataset for layout analysis. ICDAR, 2019.\n"
+            + extra_ref
+        )
+
+    def test_anchors_never_leak(self):
+        """笔记里的 [§节, p.N] 锚点是给核对用的，进引言就是脏数据。"""
+        import run_case
+        out = run_case.build_intro(self._zh_note(), {"title": "T"})
+        self.assertNotIn("[§", out)
+        self.assertNotIn("p.1]", out)
+
+    def test_routes_from_reference_titles(self):
+        """分组只认题名里的客观词：geometric → 规则路，dataset → 数据路。"""
+        import run_case
+        refs = run_case._parse_refs(self._zh_note())
+        routes = run_case._routes(refs, en=False)
+        labels = {g["label"]: g["cites"] for g in routes}
+        self.assertEqual(labels.get("规则与几何法"), "[1]")
+        self.assertEqual(labels.get("学习式检测与基准数据"), "[2]")
+
+    def test_unbacked_route_left_blank(self):
+        """题名里看不出做法、笔记里也没记的文献，不许替它发言。"""
+        import run_case
+        note = self._zh_note("- [3] Pfahler, L. Self-supervised document representation. 2021.\n")
+        out = run_case.build_intro(note, {"title": "T"})
+        self.assertIn("[3]", out)
+        self.assertIn("留白", out)
+
+    def test_citation_first_seen_ascending(self):
+        """分组后仍要保证 [1][2][3] 首次出现递增，否则读者按号找不到。"""
+        import run_case
+        note = self._zh_note("- [3] Smith, R. An overview of the Tesseract OCR engine. ICDAR, 2007.\n")
+        out = run_case.build_intro(note, {"title": "T"})
+        seen = []
+        for m in re.finditer(r"\[(\d+)\]", out):
+            n = int(m.group(1))
+            if n not in seen:
+                seen.append(n)
+        self.assertEqual(seen, sorted(seen))
 
     def test_empty_input_reports_failed(self):
         import run_case
